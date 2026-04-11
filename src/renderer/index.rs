@@ -71,6 +71,23 @@ pub fn read_character(
         }
     }
 }
+fn draw_cursor(start_x: u32, y: u32, width: usize, frame: &mut [u8]) {
+    for x in 0..2 {
+        for y in 0..20 {
+            let screen_x = (start_x as i32 + (x as i32 - 2 as i32) + 2) as i32;
+            let screen_y = (y as i32 + (y as i32 - 20 as i32) + 20) as i32;
+            let idx = ((screen_y * width as i32 + screen_x) * 4) as usize;
+            if idx + 3 >= frame.len() {
+                continue;
+            }
+
+            frame[idx] = 255;
+            frame[idx + 1] = 255;
+            frame[idx + 2] = 255;
+            frame[idx + 3] = 255;
+        }
+    }
+}
 pub fn render() {
     let mut glyph_map: HashMap<u32, CharCordinates> = HashMap::new();
     let event_loop = EventLoop::new(); // ❌ no unwrap
@@ -149,11 +166,12 @@ pub fn render() {
                 let max_width = size.width as i32 - 80;
                 let base_x: u32 = 80;
                 let mut y: u32 = 80;
-
+                let mut current_i = 0;
+                let cursor = editor.cursor.char_index;
                 for i in 0..editor.buffer.text.len_lines() {
                     let mut start_x: u32 = base_x;
                     let line = editor.buffer.text.line(i);
-                    for c in line.chars() {
+                    for (i, c) in line.chars().enumerate() {
                         if (c == '\n') {
                             continue;
                         }
@@ -163,8 +181,12 @@ pub fn render() {
                                 start_x = base_x;
                                 y += line_height;
                             }
+                            if (current_i == cursor) {
+                                draw_cursor(start_x, y, width, frame)
+                            }
                             read_character(data_char, &img, start_x, y, width, frame);
                             start_x += data_char.xadvance;
+                            current_i += 1;
                         }
                     }
                     y += line_height;
