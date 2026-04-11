@@ -1,0 +1,20 @@
+#[derive(Debug, Clone)]
+enum Tokens {
+    Let,
+    Var,
+    Const,
+    Identifier(String),
+    Number(f64),
+    String(String),
+    Function,
+    Equel,
+    LeftBracket,
+    RighBracket,
+    LeftCurlyBracket,
+    RighCurlyBracket,
+    LeftParen,
+    RightParen,
+    SemiColon,
+    Colon,
+    Comma,
+}
