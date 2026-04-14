@@ -1,11 +1,9 @@
 use ropey::Rope;
 use std::char;
 use std::fmt::Display;
+
+use crate::buffer::index::CustomBuffer;
 #[derive(Debug, Clone)]
-pub struct Buffer {
-    pub text: Rope,
-}
-#[derive(Debug)]
 pub enum Command {
     Insert(char),
     Backspace,
@@ -15,23 +13,34 @@ pub enum Command {
     MoveUp,
     MoveDown,
     Tab,
+    Select(usize),
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Cursor {
     pub char_index: usize,
+    pub selection_start: Option<usize>,
 }
 pub struct Editor {
-    pub buffer: Buffer,
+    pub buffer: CustomBuffer,
     pub cursor: Cursor,
+    pub clipboard: Option<String>,
 }
 
 impl Editor {
     pub fn new() -> Self {
         Self {
-            buffer: Buffer { text: Rope::new() },
-            cursor: Cursor { char_index: 0 },
+            buffer: CustomBuffer {
+                text: Rope::new().to_string(),
+                line_starts: vec![0],
+            },
+            cursor: Cursor {
+                char_index: 0,
+                selection_start: None,
+            },
+            clipboard: None,
         }
     }
+
     pub fn match_key(&mut self, cmd: Command) {
         match cmd {
             Command::Insert(c) => self.insert(c),
@@ -42,11 +51,25 @@ impl Editor {
             Command::MoveLeft => self.move_left(),
             Command::MoveRight => self.move_right(),
             Command::Tab => self.tab(),
+            _ => {}
         }
     }
     pub fn insert(&mut self, c: char) {
-        self.buffer.text.insert_char(self.cursor.char_index, c);
+        self.buffer.insert_char(self.cursor.char_index, c);
         self.cursor.char_index += 1;
+    }
+    pub fn get_selection(&self) -> Option<(usize, usize)> {
+        if let Some(start) = self.cursor.selection_start {
+            let end = self.cursor.char_index;
+
+            if start > end {
+                Some((end, start))
+            } else {
+                Some((start, end))
+            }
+        } else {
+            None
+        }
     }
     pub fn back_space(&mut self) {
         if self.cursor.char_index == 0 {
@@ -54,12 +77,23 @@ impl Editor {
         } else {
             let start = self.cursor.char_index - 1;
             let end = self.cursor.char_index;
-            self.buffer.text.remove(start..end);
+            self.buffer.remove_char(start, end);
             self.cursor.char_index -= 1;
         }
     }
     pub fn enter(&mut self) {
         self.insert('\n');
+    }
+    pub fn copy(&mut self, selection: Option<(usize, usize)>) {
+        if let Some((start, end)) = selection {
+            self.clipboard = Some(self.buffer.slice(start, end));
+        }
+    }
+    pub fn paste(&mut self) {
+        if let Some(text) = &self.clipboard {
+            self.buffer.insert_str(self.cursor.char_index, text);
+            self.cursor.char_index += text.chars().count();
+        }
     }
     pub fn tab(&mut self) {
         self.insert('\t');
@@ -70,40 +104,50 @@ impl Editor {
         }
     }
     pub fn move_right(&mut self) {
-        if self.cursor.char_index < self.buffer.text.len_chars() {
+        if self.cursor.char_index < self.buffer.text.chars().count() {
             self.cursor.char_index += 1
         }
     }
     pub fn move_up(&mut self) {
-        let line = self.buffer.text.char_to_line(self.cursor.char_index);
+        let line = self.buffer.char_to_line(self.cursor.char_index);
         if line == 0 {
             return;
         }
-        let current_line_start = self.buffer.text.line_to_char(line);
-        let prev_line_start = self.buffer.text.line_to_char(line - 1);
+        let current_line_start = self.buffer.line_to_char(line);
+        let prev_line_start = self.buffer.line_to_char(line - 1);
         let col = self.cursor.char_index - current_line_start;
-        let prev_line_len = self.buffer.text.line(line - 1).len_chars();
-        let new_col = col.min(prev_line_len);
-        self.cursor.char_index = prev_line_start + new_col;
+        let prev_line_len = self.buffer.line(line - 1).chars().count();
+        let min: usize;
+        if col < prev_line_len {
+            min = col;
+        } else {
+            min = prev_line_len;
+        }
+        self.cursor.char_index = prev_line_start + min;
     }
 
     pub fn move_down(&mut self) {
-        let line = self.buffer.text.char_to_line(self.cursor.char_index);
-        let total_lines = self.buffer.text.len_lines();
+        let line = self.buffer.char_to_line(self.cursor.char_index);
+        let total_lines = self.buffer.len_lines();
 
         if line >= total_lines - 1 {
             return;
         }
 
-        let current_line_start = self.buffer.text.line_to_char(line);
-        let next_line_start = self.buffer.text.line_to_char(line + 1);
+        let current_line_start = self.buffer.line_to_char(line);
+        let next_line_start = self.buffer.line_to_char(line + 1);
 
         let col = self.cursor.char_index - current_line_start;
 
-        let next_line_len = self.buffer.text.line(line + 1).len_chars();
+        let next_line_len = self.buffer.line(line + 1).chars().count();
 
-        let new_col = col.min(next_line_len);
+        let min: usize;
 
-        self.cursor.char_index = next_line_start + new_col;
+        if col < next_line_len {
+            min = col;
+        } else {
+            min = next_line_len;
+        }
+        self.cursor.char_index = next_line_start + min;
     }
 }

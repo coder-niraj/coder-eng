@@ -11,6 +11,7 @@ use serde_json::map::Keys;
 use std::any::Any;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::f32::consts::E;
 use std::ops::Index;
 use std::time::{Duration, Instant};
 use std::{array, fs};
@@ -56,16 +57,106 @@ struct Font {
     common: Common,
     chars: Vec<CharCordinates>,
 }
-pub fn handle_key(key: VirtualKeyCode, editor: &mut Editor) {
+
+fn draw_selection_bg(
+    start_x: u32,
+    start_y: u32,
+    width: usize,
+    frame: &mut [u8],
+    char_width: u32,
+    line_height: i32,
+) {
+    for dx in 0..char_width {
+        for dy in 0..line_height {
+            let screen_x = start_x + dx;
+            let screen_y = start_y + dy as u32;
+
+            let idx = ((screen_y * width as u32 + screen_x) * 4) as usize;
+            if idx + 3 >= frame.len() {
+                continue;
+            }
+
+            // blue-ish selection
+            frame[idx] = 50;
+            frame[idx + 1] = 100;
+            frame[idx + 2] = 200;
+            frame[idx + 3] = 255;
+        }
+    }
+}
+
+pub fn handle_key(
+    key: VirtualKeyCode,
+    editor: &mut Editor,
+    shift_pressed: bool,
+    ctrl_pressed: bool,
+) {
     match key {
         VirtualKeyCode::Back => editor.match_key(Command::Backspace),
         VirtualKeyCode::Return => editor.match_key(Command::Enter),
         VirtualKeyCode::Tab => editor.match_key(Command::Tab),
-        VirtualKeyCode::Left => editor.match_key(Command::MoveLeft),
-        VirtualKeyCode::Right => editor.match_key(Command::MoveRight),
-        VirtualKeyCode::Up => editor.match_key(Command::MoveUp),
-        VirtualKeyCode::Down => editor.match_key(Command::MoveDown),
+        VirtualKeyCode::Left => {
+            if !shift_pressed {
+                editor.cursor.selection_start = None;
+                editor.match_key(Command::MoveLeft);
+            } else {
+                if editor.cursor.selection_start.is_none() {
+                    editor.cursor.selection_start = Some(editor.cursor.char_index);
+                }
+                editor.match_key(Command::MoveLeft);
+            }
+        }
+        VirtualKeyCode::Right => {
+            if !shift_pressed {
+                editor.cursor.selection_start = None;
+                editor.match_key(Command::MoveRight);
+            } else {
+                if editor.cursor.selection_start.is_none() {
+                    editor.cursor.selection_start = Some(editor.cursor.char_index);
+                }
+                editor.match_key(Command::MoveRight);
+            }
+        }
+        VirtualKeyCode::Up => {
+            if !shift_pressed {
+                editor.cursor.selection_start = None;
+                editor.match_key(Command::MoveUp);
+            } else {
+                if editor.cursor.selection_start.is_none() {
+                    editor.cursor.selection_start = Some(editor.cursor.char_index);
+                }
+                editor.match_key(Command::MoveUp);
+            }
+        }
 
+        VirtualKeyCode::Down => {
+            if !shift_pressed {
+                editor.cursor.selection_start = None;
+                editor.match_key(Command::MoveDown);
+            } else {
+                if editor.cursor.selection_start.is_none() {
+                    editor.cursor.selection_start = Some(editor.cursor.char_index);
+                }
+                editor.match_key(Command::MoveDown);
+            }
+        }
+        VirtualKeyCode::A => {
+            if ctrl_pressed {
+                editor.cursor.selection_start = Some(0);
+                editor.cursor.char_index = editor.buffer.len_char();
+                editor.copy(editor.get_selection());
+            }
+        }
+        VirtualKeyCode::C => {
+            if ctrl_pressed {
+                editor.copy(editor.get_selection());
+            }
+        }
+        VirtualKeyCode::V => {
+            if ctrl_pressed {
+                editor.paste();
+            }
+        }
         _ => {}
     }
 }
@@ -131,11 +222,33 @@ fn draw_cursor(
         }
     }
 }
+pub fn stop_blinking(now: &Instant, cursor_visibe: &mut bool, last_toggle: &mut Instant) {
+    *cursor_visibe = true;
+    *last_toggle = *now;
+}
+pub fn start_blinking(
+    now: &Instant,
+    last_toggle: &mut Instant,
+    duration: Duration,
+    cursor_visibe: &mut bool,
+) {
+    if now.duration_since(*last_toggle) >= duration {
+        *cursor_visibe = !*cursor_visibe;
+        *last_toggle = *now;
+    }
+}
 pub fn render() {
+    let mut ctrl_pressed: bool = false;
+    let mut shift_pressed: bool = false;
+    let mut cursor_visibe: bool = true;
+    let mut last_toggle: Instant = Instant::now();
+    let blink_interval: Duration = Duration::from_millis(500);
+    let mut last_input_time: Instant = Instant::now();
+    let idle_delay: Duration = Duration::from_millis(200);
+    let mut is_typing: bool = false;
     let mut glyph_map: HashMap<u32, CharCordinates> = HashMap::new();
     let event_loop = EventLoop::new(); // ❌ no unwrap
-    let mut data =
-        fs::read_to_string("/home/niraj/Documents/eng/coder-eng/src/files/Unnamed.json").unwrap();
+    let mut data = fs::read_to_string("D:/game/mi/editor/src/files/Unnamed.json").unwrap();
     let json: Font = serde_json::from_str(&data).unwrap();
     for glyph in json.chars {
         glyph_map.insert(glyph.id, glyph);
@@ -144,11 +257,10 @@ pub fn render() {
     let mut key_state: HashMap<VirtualKeyCode, KeyPressed> = HashMap::new();
     let line_height = 43;
     // let chars_json_array = json["chars"];
-    let img: image::DynamicImage =
-        ImageReader::open("/home/niraj/Documents/eng/coder-eng/src/files/Unnamed.png")
-            .unwrap()
-            .decode()
-            .unwrap();
+    let img: image::DynamicImage = ImageReader::open("D:/game/mi/editor/src/files/Unnamed.png")
+        .unwrap()
+        .decode()
+        .unwrap();
     let window = WindowBuilder::new()
         .with_title("Pixel Test")
         .with_inner_size(winit::dpi::LogicalSize::new(800.0, 600.0))
@@ -163,19 +275,26 @@ pub fn render() {
         *control_flow = ControlFlow::Poll;
         match event {
             Event::MainEventsCleared => {
-                let now = Instant::now();
+                let now: Instant = Instant::now();
+                let is_idle = now.duration_since(last_input_time) >= idle_delay;
+
+                if !is_idle {
+                    stop_blinking(&now, &mut cursor_visibe, &mut last_toggle);
+                } else {
+                    start_blinking(&now, &mut last_toggle, blink_interval, &mut cursor_visibe);
+                }
                 for (key, state) in key_state.iter_mut() {
                     if !state.is_repeating {
                         // ⏳ initial delay (200ms)
                         if now.duration_since(state.pressed_at) >= Duration::from_millis(200) {
-                            handle_key(*key, &mut editor);
+                            handle_key(*key, &mut editor, shift_pressed, ctrl_pressed);
                             state.last_repeat = now;
                             state.is_repeating = true;
                         }
                     } else {
                         // ⚡ fast repeat (50ms)
                         if now.duration_since(state.last_repeat) >= Duration::from_millis(50) {
-                            handle_key(*key, &mut editor);
+                            handle_key(*key, &mut editor, shift_pressed, ctrl_pressed);
                             state.last_repeat = now;
                         }
                     }
@@ -193,9 +312,19 @@ pub fn render() {
                     if let Some(key) = input.virtual_keycode {
                         match input.state {
                             ElementState::Pressed => {
+                                if key == VirtualKeyCode::LShift || key == VirtualKeyCode::RShift {
+                                    shift_pressed = true;
+                                }
+                                if key == VirtualKeyCode::LControl
+                                    || key == VirtualKeyCode::RControl
+                                {
+                                    ctrl_pressed = true;
+                                }
+                                last_input_time = Instant::now();
+                                cursor_visibe = true;
                                 if !key_state.contains_key(&key) {
                                     let now = Instant::now();
-                                    handle_key(key, &mut editor);
+                                    handle_key(key, &mut editor, shift_pressed, ctrl_pressed);
                                     key_state.insert(
                                         key,
                                         KeyPressed {
@@ -207,6 +336,14 @@ pub fn render() {
                                 }
                             }
                             ElementState::Released => {
+                                if key == VirtualKeyCode::LShift || key == VirtualKeyCode::RShift {
+                                    shift_pressed = false;
+                                }
+                                if key == VirtualKeyCode::LControl
+                                    || key == VirtualKeyCode::RControl
+                                {
+                                    ctrl_pressed = false;
+                                }
                                 key_state.remove(&key);
                             }
                         }
@@ -216,6 +353,17 @@ pub fn render() {
             },
 
             Event::RedrawRequested(_) => {
+                let selection: Option<(usize, usize)> =
+                    if let Some(start) = editor.cursor.selection_start {
+                        let end = editor.cursor.char_index;
+                        Some(if (start > end) {
+                            (end, start)
+                        } else {
+                            (start, end)
+                        })
+                    } else {
+                        None
+                    };
                 // * create frame
                 let frame = pixels.frame_mut();
 
@@ -236,30 +384,48 @@ pub fn render() {
                 // * height of the screen
 
                 let mut y: u32 = 80;
-                let mut global_i = 0;
+                let mut global_i: usize = 0;
 
-                let mut last_x = base_x;
-                let mut last_y = y;
-                let cursor = editor.cursor.char_index;
-                if editor.buffer.text.len_chars() == 0 {
-                    draw_cursor(base_x, y, width, frame, common.lineHeight, 2);
+                let mut last_x: u32 = base_x;
+                let mut last_y: u32 = y;
+                let cursor: usize = editor.cursor.char_index;
+                if editor.buffer.len_char() == 0 {
+                    if cursor_visibe {
+                        draw_cursor(base_x, y, width, frame, common.lineHeight, 2);
+                    }
                 }
-                for i in 0..editor.buffer.text.len_lines() {
+                for i in 0..editor.buffer.len_lines() {
                     let mut start_x: u32 = base_x;
-                    let line = editor.buffer.text.line(i);
+                    let line = editor.buffer.line(i);
                     for c in line.chars() {
+                        if let Some((sel_start, sel_end)) = selection {
+                            if (global_i >= sel_start && global_i < sel_end) {
+                                if let Some(data_char) = glyph_map.get(&(c as u32)) {
+                                    draw_selection_bg(
+                                        start_x,
+                                        y,
+                                        width,
+                                        frame,
+                                        data_char.xadvance,
+                                        common.lineHeight,
+                                    );
+                                }
+                            }
+                        }
                         if global_i == cursor {
-                            draw_cursor(start_x, y, width, frame, common.lineHeight, 2);
+                            if cursor_visibe {
+                                draw_cursor(start_x, y, width, frame, common.lineHeight, 2);
+                            }
                         }
 
-                        if c == '\n' {
-                            // 🔥 draw cursor BEFORE moving line
+                        // if c == '\n' {
+                        //     // 🔥 draw cursor BEFORE moving line
 
-                            global_i += 1;
-                            start_x = base_x;
-                            y += line_height;
-                            continue;
-                        }
+                        //     global_i += 1;
+                        //     start_x = base_x;
+                        //     y += line_height;
+                        //     continue;
+                        // }
 
                         // normal characters
 
@@ -278,8 +444,11 @@ pub fn render() {
                         global_i += 1;
                     }
                     if global_i == cursor {
-                        draw_cursor(start_x, y, width, frame, common.lineHeight, 2);
+                        if cursor_visibe {
+                            draw_cursor(start_x, y, width, frame, common.lineHeight, 2);
+                        }
                     }
+                    y += line_height;
                 }
 
                 pixels.render().unwrap();
