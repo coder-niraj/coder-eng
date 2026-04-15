@@ -54,6 +54,7 @@ impl Editor {
             _ => {}
         }
     }
+
     pub fn insert(&mut self, c: char) {
         self.buffer.insert_char(self.cursor.char_index, c);
         self.cursor.char_index += 1;
@@ -84,9 +85,67 @@ impl Editor {
     pub fn enter(&mut self) {
         self.insert('\n');
     }
+    pub fn get_char_at_cursor(&self) -> Option<char> {
+        self.buffer.text.chars().nth(self.cursor.char_index)
+    }
+    pub fn is_word_char(&self, c: char) -> bool {
+        c.is_alphanumeric() || c == '_'
+    }
+    pub fn move_to_word_end(&mut self) {
+        let text = &self.buffer.text;
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = self.cursor.char_index;
+        let len = chars.len();
+
+        if i >= len {
+            return;
+        }
+
+        // CASE 1: if currently on separator → skip separators first
+        while i < len && !self.is_word_char(chars[i]) {
+            i += 1;
+        }
+
+        // CASE 2: now inside word → go to end of word
+        while i < len && self.is_word_char(chars[i]) {
+            i += 1;
+        }
+
+        self.cursor.char_index = i;
+    }
+    pub fn move_to_word_start(&mut self) {
+        let text = &self.buffer.text;
+        let mut i = self.cursor.char_index;
+
+        let chars: Vec<char> = text.chars().collect();
+
+        if i == 0 {
+            return;
+        }
+
+        i -= 1;
+
+        // 1. Skip separators
+        while i > 0 && !self.is_word_char(chars[i]) {
+            i -= 1;
+        }
+
+        // 2. Skip word
+        while i > 0 && self.is_word_char(chars[i - 1]) {
+            i -= 1;
+        }
+
+        self.cursor.char_index = i;
+    }
     pub fn copy(&mut self, selection: Option<(usize, usize)>) {
         if let Some((start, end)) = selection {
             self.clipboard = Some(self.buffer.slice(start, end));
+        }
+    }
+    pub fn cut(&mut self, selection: Option<(usize, usize)>) {
+        if let Some((start, end)) = selection {
+            self.clipboard = Some(self.buffer.slice(start, end));
+            self.buffer.remove_char(start, end);
         }
     }
     pub fn paste(&mut self) {

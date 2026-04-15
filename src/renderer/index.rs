@@ -65,11 +65,16 @@ fn draw_selection_bg(
     frame: &mut [u8],
     char_width: u32,
     line_height: i32,
+    font_scale: f32,
+    char_data: &CharCordinates,
 ) {
     for dx in 0..char_width {
         for dy in 0..line_height {
-            let screen_x = start_x + dx;
-            let screen_y = start_y + dy as u32;
+            let scaled_xoffset = (char_data.xoffset as f32 * font_scale).round() as i32;
+            let scaled_yoffset = (char_data.yoffset as f32 * font_scale).round() as i32;
+
+            let screen_x = (start_x as i32 + dx as i32 + scaled_xoffset) as u32;
+            let screen_y = (start_y as i32 + dy as i32 + scaled_yoffset) as u32;
 
             let idx = ((screen_y * width as u32 + screen_x) * 4) as usize;
             if idx + 3 >= frame.len() {
@@ -96,24 +101,41 @@ pub fn handle_key(
         VirtualKeyCode::Return => editor.match_key(Command::Enter),
         VirtualKeyCode::Tab => editor.match_key(Command::Tab),
         VirtualKeyCode::Left => {
-            if !shift_pressed {
-                editor.cursor.selection_start = None;
-                editor.match_key(Command::MoveLeft);
-            } else {
+            if shift_pressed {
                 if editor.cursor.selection_start.is_none() {
                     editor.cursor.selection_start = Some(editor.cursor.char_index);
                 }
+            } else {
+                if let Some((start, _)) = editor.get_selection() {
+                    editor.cursor.char_index = start;
+                    editor.cursor.selection_start = None;
+                    return;
+                }
+            }
+
+            if ctrl_pressed {
+                editor.move_to_word_start();
+            } else {
                 editor.match_key(Command::MoveLeft);
             }
         }
         VirtualKeyCode::Right => {
-            if !shift_pressed {
-                editor.cursor.selection_start = None;
-                editor.match_key(Command::MoveRight);
-            } else {
+            if shift_pressed {
                 if editor.cursor.selection_start.is_none() {
                     editor.cursor.selection_start = Some(editor.cursor.char_index);
                 }
+            } else {
+                // collapse selection if exists
+                if let Some((_, end)) = editor.get_selection() {
+                    editor.cursor.char_index = end;
+                    editor.cursor.selection_start = None;
+                    return;
+                }
+            }
+
+            if ctrl_pressed {
+                editor.move_to_word_end();
+            } else {
                 editor.match_key(Command::MoveRight);
             }
         }
@@ -157,43 +179,52 @@ pub fn handle_key(
                 editor.paste();
             }
         }
+        VirtualKeyCode::X => {
+            if ctrl_pressed {
+                editor.cut(editor.get_selection());
+            }
+        }
         _ => {}
     }
 }
-pub fn read_character(
+pub fn read_character_colored(
     char_data: &CharCordinates,
     img: &DynamicImage,
     start_x: u32,
     start_y: u32,
     screen_width: usize,
     frame: &mut [u8],
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+    font_scale: f32,
 ) {
-    for x in char_data.x..char_data.x + char_data.width {
-        for y in char_data.y..char_data.y + char_data.height {
-            let pixel = img.get_pixel(x, y).0;
-            let screen_x =
-                (start_x as i32 + (x as i32 - char_data.x as i32) + char_data.xoffset) as i32;
-            let screen_y =
-                (start_y as i32 + (y as i32 - char_data.y as i32) + char_data.yoffset) as i32;
-            if screen_x < 0 || screen_y < 0 {
-                continue;
-            }
-            let screen_x = screen_x as u32;
-            let screen_y = screen_y as u32;
-            if screen_x >= screen_width as u32
-                || screen_y >= (frame.len() as u32 / 4 / screen_width as u32)
-            {
-                continue;
-            }
+    let scaled_width = (char_data.width as f32 * font_scale).round() as u32;
+    let scaled_height = (char_data.height as f32 * font_scale).round() as u32;
+    for dx in 0..scaled_width {
+        for dy in 0..scaled_height {
+            let src_x = char_data.x + (dx as f32 / font_scale).floor() as u32;
+            let src_y = char_data.y + (dy as f32 / font_scale).floor() as u32;
+            let pixel = img.get_pixel(src_x, src_y).0;
+
+            let scaled_xoffset = (char_data.xoffset as f32 * font_scale).round() as i32;
+            let scaled_yoffset = (char_data.yoffset as f32 * font_scale).round() as i32;
+
+            let screen_x = (start_x as i32 + dx as i32 + scaled_xoffset) as u32;
+            let screen_y = (start_y as i32 + dy as i32 + scaled_yoffset) as u32;
+
             let idx = ((screen_y * screen_width as u32 + screen_x) * 4) as usize;
+
             if idx + 3 >= frame.len() {
                 continue;
             }
+
             if pixel[3] > 0 {
-                frame[idx] = 255;
-                frame[idx + 1] = 255;
-                frame[idx + 2] = 255;
-                frame[idx + 3] = 255;
+                frame[idx] = r;
+                frame[idx + 1] = g;
+                frame[idx + 2] = b;
+                frame[idx + 3] = a;
             }
         }
     }
@@ -245,7 +276,7 @@ pub fn render() {
     let blink_interval: Duration = Duration::from_millis(500);
     let mut last_input_time: Instant = Instant::now();
     let idle_delay: Duration = Duration::from_millis(200);
-    let mut is_typing: bool = false;
+    let mut font_scale = 0.5;
     let mut glyph_map: HashMap<u32, CharCordinates> = HashMap::new();
     let event_loop = EventLoop::new(); // ❌ no unwrap
     let mut data = fs::read_to_string("D:/game/mi/editor/src/files/Unnamed.json").unwrap();
@@ -391,30 +422,76 @@ pub fn render() {
                 let cursor: usize = editor.cursor.char_index;
                 if editor.buffer.len_char() == 0 {
                     if cursor_visibe {
-                        draw_cursor(base_x, y, width, frame, common.lineHeight, 2);
+                        // draw_cursor(base_x, y, width, frame, common.lineHeight, 2);
+                        draw_cursor(
+                            base_x,
+                            y,
+                            width,
+                            frame,
+                            (common.lineHeight as f32 * font_scale) as i32,
+                            (2.0 * font_scale) as i32,
+                        );
                     }
                 }
                 for i in 0..editor.buffer.len_lines() {
+                    let line_number = (i + 1).to_string();
+                    let max_digits = editor.buffer.len_lines().to_string().len();
+                    let current_digits = line_number.len();
+
+                    // let padding = (max_digits - current_digits) as u32 * 10;
+                    //  // approx char width
+                    let approx_char_width = (10.0 * font_scale).round() as u32;
+                    let padding = (max_digits - current_digits) as u32 * approx_char_width;
+                    let mut number_x = 10 + padding;
+
+                    for ch in line_number.chars() {
+                        if let Some(data_char) = glyph_map.get(&(ch as u32)) {
+                            read_character_colored(
+                                data_char, &img, number_x, y, width, frame, 155, 155, 155, 155,
+                                font_scale,
+                            );
+                            number_x += (data_char.xadvance as f32 * font_scale).round() as u32;
+                            // number_x += data_char.xadvance;
+                        }
+                    }
                     let mut start_x: u32 = base_x;
                     let line = editor.buffer.line(i);
                     for c in line.chars() {
                         if let Some((sel_start, sel_end)) = selection {
                             if (global_i >= sel_start && global_i < sel_end) {
                                 if let Some(data_char) = glyph_map.get(&(c as u32)) {
+                                    // draw_selection_bg(
+                                    //     start_x,
+                                    //     y,
+                                    //     width,
+                                    //     frame,
+                                    //     data_char.xadvance,
+                                    //     common.lineHeight,
+                                    // );
                                     draw_selection_bg(
                                         start_x,
                                         y,
                                         width,
                                         frame,
-                                        data_char.xadvance,
-                                        common.lineHeight,
+                                        (data_char.xadvance as f32 * font_scale).round() as u32,
+                                        (common.lineHeight as f32 * font_scale).round() as i32,
+                                        font_scale,
+                                        data_char,
                                     );
                                 }
                             }
                         }
                         if global_i == cursor {
                             if cursor_visibe {
-                                draw_cursor(start_x, y, width, frame, common.lineHeight, 2);
+                                // draw_cursor(start_x, y, width, frame, common.lineHeight, 2);
+                                draw_cursor(
+                                    start_x,
+                                    y,
+                                    width,
+                                    frame,
+                                    (common.lineHeight as f32 * font_scale) as i32,
+                                    (2.0 * font_scale) as i32,
+                                );
                             }
                         }
 
@@ -431,24 +508,40 @@ pub fn render() {
 
                         let id = c as u32;
                         if let Some(data_char) = glyph_map.get(&id) {
-                            let demo_start = start_x + data_char.xadvance as u32;
+                            // let demo_start = start_x + data_char.xadvance as u32;
+                            let demo_start =
+                                start_x + (data_char.xadvance as f32 * font_scale).round() as u32;
                             if demo_start > max_width as u32 {
                                 start_x = base_x;
-                                y += line_height;
+                                // y += line_height;
+                                y += (line_height as f32 * font_scale).round() as u32;
                             }
 
-                            read_character(data_char, &img, start_x, y, width, frame);
-                            start_x += data_char.xadvance;
+                            read_character_colored(
+                                data_char, &img, start_x, y, width, frame, 255, 255, 255, 255,
+                                font_scale,
+                            );
+                            // start_x += data_char.xadvance;
+                            start_x += (data_char.xadvance as f32 * font_scale).round() as u32;
                         }
 
                         global_i += 1;
                     }
                     if global_i == cursor {
                         if cursor_visibe {
-                            draw_cursor(start_x, y, width, frame, common.lineHeight, 2);
+                            // draw_cursor(start_x, y, width, frame, common.lineHeight, 2);
+                            draw_cursor(
+                                start_x,
+                                y,
+                                width,
+                                frame,
+                                (common.lineHeight as f32 * font_scale) as i32,
+                                (2.0 * font_scale) as i32,
+                            );
                         }
                     }
-                    y += line_height;
+                    y += (line_height as f32 * font_scale).round() as u32;
+                    // y += line_height;
                 }
 
                 pixels.render().unwrap();

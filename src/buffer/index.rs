@@ -51,6 +51,7 @@ impl CustomBuffer {
         self.text.replace_range(start..end, "");
         self.rebuild_lines();
     }
+
     pub fn len_char(&self) -> usize {
         self.text.chars().count()
     }
